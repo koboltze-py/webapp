@@ -38,6 +38,13 @@ class ReportOut(ReportBase):
     id: Union[int, str]
     created_at: datetime
     updated_at: datetime
+    # Nicht gespeichert, sondern bei JEDER Anlage/Bearbeitung serverseitig neu
+    # berechnet (siehe routers/reports.py:sync_dienstplan_krank_status): die
+    # Tage, an denen der Krank-Status bestehender Dienstplan-Einträge dieser
+    # Person dadurch automatisch gesetzt wurde - fürs Frontend als Info/
+    # Warnung an die:den Disponent:in (umgekehrte Richtung zu
+    # DienstplanEintragUpdate.auch_krankmeldung_loeschen).
+    dienstplan_sync_tage: list[date] = Field(default_factory=list)
 
 
 class CaremanUpdate(BaseModel):

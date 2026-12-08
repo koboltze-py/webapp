@@ -112,6 +112,21 @@ td button{padding:5px 10px;font-size:12.5px}
 #dienstplanZusammenfassung{grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
 .metric .dp-sub{display:block;margin-top:4px;font-size:11px;color:var(--muted)}
 
+/* --- Dienstplan: Monatsübersicht (markiert Tage mit bereits hinterlegtem
+   Dienstplan, siehe ladeDienstplanKalenderUebersicht) --- */
+.dp-kalender{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:14px;max-width:300px}
+.dp-kalender-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.dp-kalender-head strong{font-size:13px}
+.dp-kalender-head button{padding:3px 10px}
+.dp-kalender-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center}
+.dp-kalender-grid .dow{color:var(--muted);font-weight:600;font-size:11px;padding:2px 0}
+.dp-kalender-grid button{background:none;border:1px solid transparent;border-radius:8px;padding:5px 0;font-size:12px;color:var(--ink);font-weight:500}
+.dp-kalender-grid button.dp-hat-eintrag{background:var(--pill-info-bg);color:var(--pill-info-ink);font-weight:700}
+.dp-kalender-grid button.dp-ausgewaehlt{border-color:var(--primary);color:var(--primary)}
+.dp-kalender-grid button.dp-anderer-monat{color:var(--muted);opacity:.45}
+.dp-kalender-grid button:hover{border-color:var(--primary)}
+.dp-kalender-legende{margin:8px 0 0;font-size:11px}
+
 /* --- Login --- */
 #login{max-width:440px;margin:10vh auto}
 
@@ -294,6 +309,15 @@ td button{padding:5px 10px;font-size:12.5px}
             <button type="button" id="dienstplanExport" class="secondary">Als Excel exportieren</button>
             <button type="button" id="dienstplanHinzufuegenOeffnen" class="secondary" data-min-role="disponent">+ Mitarbeiter hinzufügen</button>
             <button type="button" id="dienstplanAenderungenOeffnen" class="secondary">Änderungen</button>
+          </div>
+          <div class="dp-kalender" id="dienstplanKalenderWrap">
+            <div class="dp-kalender-head">
+              <button type="button" class="secondary small" id="dpKalenderZurueck">‹ Vormonat</button>
+              <strong id="dpKalenderMonat">–</strong>
+              <button type="button" class="secondary small" id="dpKalenderVor">Folgemonat ›</button>
+            </div>
+            <div class="dp-kalender-grid" id="dpKalenderGrid"></div>
+            <p class="dp-kalender-legende small muted">Tage mit bereits hinterlegtem Dienstplan sind hervorgehoben (<span class="pill info" style="padding:1px 7px">Beispiel</span>). Tag anklicken, um ihn zu laden.</p>
           </div>
           <p class="small muted" id="dienstplanQuelle"></p>
           <section class="summary" id="dienstplanZusammenfassung" style="margin:0 0 14px">
@@ -829,6 +853,10 @@ async function loadNotifications(){
 $('notifBell').onclick=()=>$('notifPanel').classList.toggle('hidden');
 
 /* ============================= Krankmeldungen (Personal-Tab) ============================= */
+function dienstplanSyncHinweis(tage){
+  if(!tage||!tage.length)return '';
+  return ' Hinweis: Dienstplan für '+tage.length+' Tag(e) automatisch abgeglichen ('+tage.map(fmt).join(', ')+').';
+}
 $('entryForm').onsubmit=async e=>{
   e.preventDefault();
   let from=$('sickFrom').value,to=$('sickTo').value;
@@ -839,9 +867,10 @@ $('entryForm').onsubmit=async e=>{
   if(!istMitarbeiterNameBekannt(payload.employee)){msg('formMessage','„'+payload.employee+'“ ist kein aktiver Mitarbeiter-Stammdatensatz. Bitte aus der Vorschlagsliste auswählen (ggf. zuerst in den Mitarbeiter-Stammdaten anlegen).',true);return}
   $('saveBtn').disabled=true;
   try{
-    if(editing)await api('/api/reports/'+editing,{method:'PUT',body:JSON.stringify(payload)});
-    else await api('/api/reports',{method:'POST',body:JSON.stringify(payload)});
-    resetForm();msg('formMessage','Meldung gespeichert.');await load();
+    let ergebnis;
+    if(editing)ergebnis=await api('/api/reports/'+editing,{method:'PUT',body:JSON.stringify(payload)});
+    else ergebnis=await api('/api/reports',{method:'POST',body:JSON.stringify(payload)});
+    resetForm();msg('formMessage','Meldung gespeichert.'+dienstplanSyncHinweis(ergebnis.dienstplan_sync_tage));await load();
   }catch(err){msg('formMessage','Speichern fehlgeschlagen: '+err.message,true)}
   finally{$('saveBtn').disabled=false}
 };
@@ -888,10 +917,14 @@ async function toggleCareman(x,button){
   catch(err){button.disabled=false;msg('tableMessage','Careman-Status konnte nicht gespeichert werden: '+err.message,true)}
 }
 async function deleteItem(x,button){
-  if(!window.confirm('Krankmeldung von '+x.employee+' ('+fmt(x.sick_from)+' bis '+fmt(x.sick_to)+') wirklich unwiderruflich löschen?'))return;
+  if(!window.confirm('Krankmeldung von '+x.employee+' ('+fmt(x.sick_from)+' bis '+fmt(x.sick_to)+') wirklich unwiderruflich löschen?\n\nFalls dafür Tage im Dienstplan als "Krank" markiert wurden, wird der Krank-Status dort automatisch mit entfernt (außer eine andere Krankmeldung deckt den Tag noch ab).'))return;
   button.disabled=true;
-  try{await api('/api/reports/'+x.id,{method:'DELETE'});if(editing===x.id)resetForm();await load();msg('tableMessage','Krankmeldung von '+x.employee+' wurde gelöscht.')}
-  catch(err){button.disabled=false;msg('tableMessage','Löschen fehlgeschlagen: '+err.message,true)}
+  try{
+    const ergebnis=await api('/api/reports/'+x.id,{method:'DELETE'});
+    if(editing===x.id)resetForm();
+    await load();
+    msg('tableMessage','Krankmeldung von '+x.employee+' wurde gelöscht.'+dienstplanSyncHinweis(ergebnis.dienstplan_sync_tage));
+  }catch(err){button.disabled=false;msg('tableMessage','Löschen fehlgeschlagen: '+err.message,true)}
 }
 function editItem(x){editing=x.id;for(let [id,v] of Object.entries({reportedAt:x.reported_at,employee:x.employee,sickFrom:x.sick_from,sickTo:x.sick_to,callAt:x.call_at?.slice(0,5)||'',acceptedBy:x.accepted_by||'',notes:x.notes||'',careman:String(x.careman_done)}))$(id).value=v;$('formTitle').textContent='Krankmeldung bearbeiten';$('saveBtn').textContent='Änderungen speichern';window.scrollTo({top:0,behavior:'smooth'});msg('formMessage','Bearbeitungsmodus aktiv.')}
 for(let id of ['search','filterFrom','filterTo','filterCareman'])$(id).addEventListener('input',render);
@@ -1243,10 +1276,14 @@ $('dienstplanHinzufuegenForm').onsubmit=async e=>{
   if(!payload.mitarbeiter_name){msg('dienstplanHinzufuegenMessage','Bitte einen Namen angeben.',true);return}
   if(!istMitarbeiterNameBekannt(payload.mitarbeiter_name)){msg('dienstplanHinzufuegenMessage','„'+payload.mitarbeiter_name+'“ ist kein aktiver Mitarbeiter-Stammdatensatz. Bitte aus der Vorschlagsliste auswählen (ggf. zuerst in den Mitarbeiter-Stammdaten anlegen).',true);return}
   try{
-    await api('/api/dienstplan',{method:'POST',body:JSON.stringify(payload)});
+    const neu=await api('/api/dienstplan',{method:'POST',body:JSON.stringify(payload)});
     msg('dienstplanHinzufuegenMessage','Hinzugefügt.');
     $('dienstplanHinzufuegenCard').classList.add('hidden');
     await loadDienstplan();
+    // Direkt als "Krank" hinzugefügt: wie beim nachträglichen Markieren
+    // (siehe dienstplanEditForm) fragen, ob dazu auch eine Krankmeldung
+    // erfasst werden soll.
+    if(payload.ist_krank)openKrankPopup(neu);
   }catch(err){msg('dienstplanHinzufuegenMessage','Hinzufügen fehlgeschlagen: '+err.message,true)}
 };
 $('dienstplanExport').onclick=async()=>{
@@ -1277,7 +1314,68 @@ async function loadDienstplan(){
       msg('dienstplanQuelle','Für '+fmt(tag)+' wurde noch kein Dienstplan importiert.');
     }
   }catch(err){msg('dienstplanMessage','Abruf fehlgeschlagen: '+err.message,true)}
+  await ladeDienstplanKalenderUebersicht();
 }
+
+/* ============== Dienstplan: Monatsübersicht/Mini-Kalender ==============
+   Markiert im Datumsfeld-Umfeld, an welchen Tagen des angezeigten Monats
+   bereits ein Dienstplan hinterlegt ist (Excel-Import oder manuell
+   hinzugefügt, siehe GET /api/dienstplan/tage-mit-eintraegen) - das native
+   type="date"-Kalenderfenster des Browsers kann das selbst nicht anzeigen. */
+let dpKalenderMonatAnzeige=null; // 'YYYY-MM' des in der Übersicht angezeigten Monats
+let dpTageMitEintraegen=new Set();
+function dpMonatVon(tagIso){return (tagIso||today()).slice(0,7)}
+async function ladeDienstplanKalenderUebersicht(){
+  const ausgewaehlterTag=$('dienstplanDatum').value||today();
+  if(!dpKalenderMonatAnzeige)dpKalenderMonatAnzeige=dpMonatVon(ausgewaehlterTag);
+  const [jahr,monat]=dpKalenderMonatAnzeige.split('-').map(Number);
+  const letzterTag=new Date(jahr,monat,0);
+  const vonIso=[jahr,String(monat).padStart(2,'0'),'01'].join('-');
+  const bisIso=[jahr,String(monat).padStart(2,'0'),String(letzterTag.getDate()).padStart(2,'0')].join('-');
+  try{dpTageMitEintraegen=new Set(await api('/api/dienstplan/tage-mit-eintraegen?von='+vonIso+'&bis='+bisIso))}
+  catch(err){dpTageMitEintraegen=new Set()}
+  renderDienstplanKalenderUebersicht(ausgewaehlterTag);
+}
+function dpKalenderTagButton(datumObj,andererMonat,ausgewaehlterTag,heute){
+  const iso=[datumObj.getFullYear(),String(datumObj.getMonth()+1).padStart(2,'0'),String(datumObj.getDate()).padStart(2,'0')].join('-');
+  const btn=document.createElement('button');btn.type='button';btn.textContent=String(datumObj.getDate());
+  if(andererMonat)btn.classList.add('dp-anderer-monat');
+  if(dpTageMitEintraegen.has(iso))btn.classList.add('dp-hat-eintrag');
+  if(iso===ausgewaehlterTag)btn.classList.add('dp-ausgewaehlt');
+  btn.title=(iso===heute?'Heute · ':'')+(dpTageMitEintraegen.has(iso)?'Dienstplan vorhanden':'Noch kein Dienstplan hinterlegt');
+  btn.onclick=async()=>{
+    $('dienstplanDatum').value=iso;
+    dpKalenderMonatAnzeige=dpMonatVon(iso);
+    await loadDienstplan();
+  };
+  return btn;
+}
+function renderDienstplanKalenderUebersicht(ausgewaehlterTag){
+  const [jahr,monat]=dpKalenderMonatAnzeige.split('-').map(Number);
+  $('dpKalenderMonat').textContent=new Date(jahr,monat-1,1).toLocaleDateString('de-DE',{month:'long',year:'numeric'});
+  const grid=$('dpKalenderGrid');grid.replaceChildren();
+  for(const dow of ['Mo','Di','Mi','Do','Fr','Sa','So']){const d=document.createElement('div');d.className='dow';d.append(text(dow));grid.append(d)}
+  const heute=today();
+  const ersterTag=new Date(jahr,monat-1,1);
+  const startOffset=(ersterTag.getDay()+6)%7; // Woche beginnt Montag
+  const anzahlTageImMonat=new Date(jahr,monat,0).getDate();
+  for(let i=startOffset;i>0;i--)grid.append(dpKalenderTagButton(new Date(jahr,monat-1,1-i),true,ausgewaehlterTag,heute));
+  for(let tagNr=1;tagNr<=anzahlTageImMonat;tagNr++)grid.append(dpKalenderTagButton(new Date(jahr,monat-1,tagNr),false,ausgewaehlterTag,heute));
+}
+$('dpKalenderZurueck').onclick=()=>{
+  const [jahr,monat]=dpKalenderMonatAnzeige.split('-').map(Number);
+  const vorMonat=new Date(jahr,monat-2,1);
+  dpKalenderMonatAnzeige=[vorMonat.getFullYear(),String(vorMonat.getMonth()+1).padStart(2,'0')].join('-');
+  ladeDienstplanKalenderUebersicht();
+};
+$('dpKalenderVor').onclick=()=>{
+  const [jahr,monat]=dpKalenderMonatAnzeige.split('-').map(Number);
+  const naechsterMonat=new Date(jahr,monat,1);
+  dpKalenderMonatAnzeige=[naechsterMonat.getFullYear(),String(naechsterMonat.getMonth()+1).padStart(2,'0')].join('-');
+  ladeDienstplanKalenderUebersicht();
+};
+$('dienstplanDatum').addEventListener('change',()=>{dpKalenderMonatAnzeige=dpMonatVon($('dienstplanDatum').value);ladeDienstplanKalenderUebersicht()});
+
 /* Zeithilfen für die Abweichungs-Erkennung "mehr als 1 Std. vom Rest der
    eigenen Dienstart" (Modus je Kategorie des Tages, nicht fester Referenzwert). */
 function zeitZuMinuten(z){if(!z||z.indexOf(':')<0)return null;const t=z.split(':');const h=parseInt(t[0],10),m=parseInt(t[1],10);if(isNaN(h)||isNaN(m))return null;return h*60+m}
@@ -1633,8 +1731,9 @@ $('dpKrankPopupForm').onsubmit=async e=>{
     careman_done:false,
   };
   try{
-    await api('/api/reports',{method:'POST',body:JSON.stringify(payload)});
-    msg('dpKrankPopupMessage','Krankmeldung angelegt.');
+    const ergebnis=await api('/api/reports',{method:'POST',body:JSON.stringify(payload)});
+    const sync=ergebnis.dienstplan_sync_tage||[];
+    msg('dpKrankPopupMessage','Krankmeldung angelegt.'+(sync.length?' Dienstplan für '+sync.length+' weitere:n Tag(e) automatisch als krank markiert.':''));
     setTimeout(dpKrankPopupWeiterOderSchliessen,700);
   }catch(err){msg('dpKrankPopupMessage','Anlegen fehlgeschlagen: '+err.message,true)}
 };

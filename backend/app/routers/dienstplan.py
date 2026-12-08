@@ -170,6 +170,67 @@ def _krank_ohne_meldung(
     ]
 
 
+def sync_dienstplan_krank_status(
+    employee: str, von: date, bis: date, *, soll_krank: bool,
+    repo: Any, reports_repo: ReportsRepository, role: str, actor_username: str,
+) -> List[date]:
+    """Gleicht den Krank-Status bestehender (nicht gelöschter) Dienstplan-
+    Einträge einer Person automatisch mit ihren Krankmeldungen ab - das
+    Gegenstück zur Krankmeldungs-Erstellung/-Löschung beim Setzen/Entfernen
+    des Krank-Status IM Dienstplan (siehe update_dienstplan_eintrag /
+    auch_krankmeldung_loeschen). Wird von routers/reports.py bei jedem
+    Anlegen, Bearbeiten und Löschen einer Krankmeldung aufgerufen, damit
+    beide Seiten synchron bleiben; die zurückgegebene Tage-Liste zeigt das
+    Frontend als Info/Warnung an (siehe index.html).
+
+    soll_krank=True:  setzt ist_krank=True für 'employee' an allen Tagen in
+                       [von, bis], an denen bereits ein Dienstplan-Eintrag
+                       existiert (Excel-Import oder manuell hinzugefügt).
+    soll_krank=False: entfernt ist_krank wieder - außer ein Tag wird noch
+                       von einer ANDEREN, weiterhin bestehenden Krankmeldung
+                       derselben Person abgedeckt (z. B. bei sich
+                       überschneidenden/direkt angrenzenden Meldungen) -
+                       dann bleibt er unverändert krank markiert.
+
+    Tage OHNE eigenen Dienstplan-Eintrag sind hiervon nicht betroffen - dort
+    übernimmt weiterhin die rein lesende virtuelle Krank-Überlagerung
+    (siehe _virtuelle_krank_eintraege) die Anzeige."""
+    if bis < von:
+        return []
+    name = _employee_zu_dienstplan_name(employee).strip().casefold()
+    rows = [_row_to_dict(r) for r in repo.list_eintraege(von, bis)]
+    betroffene = [
+        r for r in rows
+        if (r.get("mitarbeiter_name") or "").strip().casefold() == name and bool(r.get("ist_krank")) != soll_krank
+    ]
+    if not betroffene:
+        return []
+    andere_reports = [_row_to_report_dict(r) for r in reports_repo.list_reports()] if not soll_krank else []
+    geaenderte_tage: List[date] = []
+    for eintrag in betroffene:
+        tag = eintrag["datum"]
+        if not soll_krank and any(
+            _employee_zu_dienstplan_name(r["employee"]).strip().casefold() == name
+            and r["sick_from"] <= tag <= r["sick_to"]
+            for r in andere_reports
+        ):
+            continue
+        repo.update_eintrag(eintrag["id"], {"ist_krank": soll_krank}, role, actor_username, aktion="BEARBEITET")
+        geaenderte_tage.append(tag)
+        _sichere_tagesdienstplan_snapshot(tag, repo, reports_repo, actor_username)
+        _sichere_aenderungen_snapshot(tag, repo)
+        _protokolliere_tagesaenderung(
+            tag, aktion="BEARBEITET", mitarbeiter_name=eintrag["mitarbeiter_name"],
+            actor_username=actor_username, actor_role=role,
+            beschreibung=(
+                f"Krank-Status automatisch {'gesetzt' if soll_krank else 'entfernt'} "
+                f"(ausgelöst durch Krankmeldung von {employee})."
+            ),
+        )
+    geaenderte_tage.sort()
+    return geaenderte_tage
+
+
 def _row_to_dict(row: Any) -> dict[str, Any]:
     if isinstance(row, dict):
         return dict(row)
@@ -330,6 +391,24 @@ def get_quelle(
     """Woher die angezeigten Daten stammen (Excel-Dateiname + Importzeitpunkt),
     damit sichtbar ist, dass von der importierten Datenbank gearbeitet wird."""
     return repo.get_quelle(datum)
+
+
+@router.get("/tage-mit-eintraegen", response_model=List[date])
+def get_tage_mit_eintraegen(
+    von: date,
+    bis: date,
+    repo=Depends(get_dienstplan_repository),
+    role: str = Depends(get_current_role),
+):
+    """Liefert alle Tage im angefragten Zeitraum, für die bereits mindestens
+    ein Dienstplan-Eintrag hinterlegt ist (Excel-Import oder manuell
+    hinzugefügt, auch weich gelöschte) - Grundlage für die Markierung im
+    Kalender-Datumsfeld im Frontend (siehe dienstplanDatum /
+    ladeDienstplanKalenderUebersicht in index.html)."""
+    if bis < von:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="'Bis' darf nicht vor 'Von' liegen.")
+    rows = [_row_to_dict(r) for r in repo.list_eintraege(von, bis, mit_geloeschten=True)]
+    return sorted({r["datum"] for r in rows})
 
 
 @router.get("/export")
