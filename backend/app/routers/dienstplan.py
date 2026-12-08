@@ -160,6 +160,26 @@ def _krank_ohne_meldung(
     ]
 
 
+def _hat_laufende_krankmeldung(mitarbeiter_name: str, tag: date, reports_repo: ReportsRepository) -> bool:
+    """True, wenn für 'mitarbeiter_name' (Dienstplan-Namensformat) am
+    angegebenen Tag eine laufende Krankmeldung existiert - Grundlage dafür,
+    beim Laden eines Dienstplans (Excel-Import/manuelles Hinzufügen, siehe
+    import_dienstplan/create_dienstplan_eintrag) den Krank-Status
+    automatisch einzutragen. Ohne diese Prüfung würde
+    sync_dienstplan_krank_status(soll_krank=True) - das für den
+    GEGENGESETZTEN Aufrufkontext (Krankmeldung anlegen, siehe
+    routers/reports.py) keine eigene Existenzprüfung macht, weil der
+    Aufrufer dort die Krankmeldung gerade selbst angelegt hat - hier jede
+    importierte/hinzugefügte Person unabhängig von einer tatsächlichen
+    Krankmeldung als krank markieren."""
+    name = mitarbeiter_name.strip().casefold()
+    return any(
+        _employee_zu_dienstplan_name(r["employee"]).strip().casefold() == name
+        and r["sick_from"] <= tag <= r["sick_to"]
+        for r in (_row_to_report_dict(r) for r in reports_repo.list_reports())
+    )
+
+
 def sync_dienstplan_krank_status(
     employee: str, von: date, bis: date, *, soll_krank: bool,
     repo: Any, reports_repo: ReportsRepository, role: str, actor_username: str,
@@ -613,6 +633,16 @@ def create_dienstplan_eintrag(
     data["hinzugefuegt_durch"] = actor_username
     row = repo.create_eintrag(payload.datum, data, role, actor_username)
     ergebnis = kategorisiere_und_sortiere([_row_to_dict(row)])[0]
+    # Prüft, ob für diese Person an diesem Tag bereits eine laufende
+    # Krankmeldung existiert, und trägt den Krank-Status ggf. automatisch
+    # ein - unabhängig davon, was beim manuellen Hinzufügen selbst für
+    # "Krank" ausgewählt wurde. Krankmeldungen selbst entstehen
+    # ausschließlich über die Krankmeldungen-Seite (siehe routers/reports.py).
+    if _hat_laufende_krankmeldung(payload.mitarbeiter_name, payload.datum, reports_repo) and sync_dienstplan_krank_status(
+        payload.mitarbeiter_name, payload.datum, payload.datum, soll_krank=True,
+        repo=repo, reports_repo=reports_repo, role=role, actor_username=actor_username,
+    ):
+        ergebnis = kategorisiere_und_sortiere([_row_to_dict(repo.get_eintrag(ergebnis["id"]))])[0]
     _sichere_tagesdienstplan_snapshot(payload.datum, repo, reports_repo, actor_username)
     _sichere_aenderungen_snapshot(payload.datum, repo)
     _protokolliere_tagesaenderung(
@@ -923,6 +953,21 @@ async def import_dienstplan(
         for info in unsicher_info
     ]
     actor_username = request.session.get("username", role)
+    # Bereits bestehende, laufende Krankmeldungen automatisch im frisch
+    # importierten Dienstplan eintragen - auch wenn die Excel-Datei selbst
+    # die Person (noch) nicht als "KRANK" auswies. Krankmeldungen werden
+    # ausschließlich über die Krankmeldungen-Seite angelegt (siehe
+    # routers/reports.py), hier wird nur geprüft und - falls zutreffend -
+    # der Krank-Status im (gerade geladenen) Dienstplan gesetzt, für Tage in
+    # der Vergangenheit genauso wie in der Zukunft.
+    automatisch_krank_markiert = sorted({
+        name for name in {e["mitarbeiter_name"] for e in eintraege}
+        if _hat_laufende_krankmeldung(name, tag, reports_repo)
+        and sync_dienstplan_krank_status(
+            name, tag, tag, soll_krank=True,
+            repo=repo, reports_repo=reports_repo, role=role, actor_username=actor_username,
+        )
+    })
     _sichere_tagesdienstplan_snapshot(tag, repo, reports_repo, actor_username)
     _protokolliere_tagesaenderung(
         tag, aktion="IMPORT", actor_username=actor_username, actor_role=role,
@@ -939,10 +984,11 @@ async def import_dienstplan(
         success=True,
         datum=tag,
         anzahl_eintraege=len(eintraege),
-        anzahl_krank=sum(1 for e in eintraege if e["ist_krank"]),
+        anzahl_krank=sum(1 for e in eintraege if e["ist_krank"]) + len(automatisch_krank_markiert),
         anzahl_bulmorfahrer=sum(1 for e in eintraege if e["ist_bulmorfahrer"]),
         unbekannte_dienste=ergebnis["unbekannte_dienste"],
         krank_ohne_meldung=_krank_ohne_meldung(eintraege, tag, reports_repo),
+        automatisch_krank_markiert=automatisch_krank_markiert,
         nicht_zugeordnete_mitarbeiter=nicht_zugeordnet,
         unsichere_zuordnungen=unsicher,
     )

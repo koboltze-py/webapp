@@ -289,12 +289,24 @@ automatisch in der lokalen SQLite-Datenbank statt in Supabase.
 - Beide Protokolle (Mitarbeiter-Historie und Benutzerprotokoll) lassen
   sich im **Verwaltungstool** als Excel-Datei exportieren (Reiter
   "Historie & Protokolle").
-- Dienstplan-Krank-Popup: Wird ein Eintrag im Dienstplan auf "Krank"
-  gesetzt (manuell oder durch einen Excel-Import erkannt), erscheint ein
-  Popup zum direkten Anlegen der passenden Krankmeldung (vorausgefüllt mit
-  Name/Datum), mit der Möglichkeit, das Anlegen auch abzulehnen. Nach
-  einem Import mit mehreren noch nicht gemeldeten Krankheitsfällen werden
-  die Popups nacheinander (Warteschlange mit Zähler) angeboten.
+- Krankmeldungen werden ausschließlich über die Krankmeldungen-Seite
+  angelegt/bearbeitet/gelöscht - der Dienstplan selbst bietet dafür keine
+  eigene Eingabemöglichkeit mehr. Stattdessen wird bei jedem Laden eines
+  Dienstplans (Excel-Import oder manuelles Hinzufügen einer Person, auch
+  für Tage in der Vergangenheit oder Zukunft) automatisch geprüft, ob für
+  die betroffene Person bereits eine laufende Krankmeldung existiert, und
+  der Krank-Status entsprechend im Dienstplan eingetragen - auch wenn die
+  Excel-Datei selbst die Person (noch) nicht als "KRANK" auswies (siehe
+  `DienstplanImportResult.automatisch_krank_markiert`). Umgekehrt
+  markieren neue/geänderte/gelöschte Krankmeldungen automatisch den
+  Krank-Status bestehender Dienstplan-Einträge der Person (siehe
+  `sync_dienstplan_krank_status`, Abschnitt "Schutz vor doppelt angelegten
+  Krankmeldungen").
+- Ist ein Dienstplan-Eintrag als "Krank" markiert (Excel-Import), es gibt
+  aber (noch) keine passende Krankmeldung, wird das nach einem Import nur
+  noch als Hinweis angezeigt ("X krank gemeldete:r Mitarbeiter:in ohne
+  Krankmeldung erkannt") - die Krankmeldung muss dafür bewusst über die
+  Krankmeldungen-Seite nacherfasst werden.
 - Mehrtägige Krankmeldungen werden auch an Tagen ohne Excel-Import als
   schreibgeschützte "virtuelle" Dienstplan-Einträge angezeigt (Kennzeichnung
   "Ohne Dienstplan"), sodass länger andauernde Krankheiten nicht aus dem
@@ -551,10 +563,10 @@ wiederholt den Aufruf bei Bestätigung einmal mit
 `trotz_ueberschneidung_anlegen: true`, sodass eine bewusste Mehrfach-
 Erfassung weiterhin möglich bleibt.
 
-Das greift unabhängig davon, auf welchem Weg die Krankmeldung angelegt
-wird - also auch über das Krank-Popup im Dienstplan (siehe "Krank-Status im
-Dienstplan" oben), das vorher ohne jede Prüfung erneut `POST /api/reports`
-aufrufen konnte, wenn z. B. der Krank-Status mehrfach gesetzt wurde.
+Das greift unabhängig davon, über welches Formular die Krankmeldung
+angelegt wird - Krankmeldungen entstehen ohnehin ausschließlich über die
+Krankmeldungen-Seite (siehe Abschnitt 3, "Krank-Status im Dienstplan
+entfernen").
 
 ### Verspätungen erfassen ("Ver."-Button) und auswerten
 

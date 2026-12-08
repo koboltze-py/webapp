@@ -414,6 +414,13 @@ class DienstplanImportResult(BaseModel):
     anzahl_bulmorfahrer: int = 0
     unbekannte_dienste: list[str] = []
     krank_ohne_meldung: list[KrankOhneMeldung] = []
+    # Namen, die beim Import selbst (noch) nicht als "KRANK" markiert waren,
+    # für die aber bereits eine laufende Krankmeldung existiert - wurden
+    # automatisch nachträglich als krank eingetragen (siehe
+    # routers/dienstplan.py:import_dienstplan, sync_dienstplan_krank_status).
+    # Krankmeldungen selbst entstehen ausschließlich über die
+    # Krankmeldungen-Seite, nicht mehr über den Dienstplan.
+    automatisch_krank_markiert: list[str] = []
     nicht_zugeordnete_mitarbeiter: list[NichtZugeordneterMitarbeiter] = []
     unsichere_zuordnungen: list[UnsichereZuordnung] = []
     error: Optional[str] = None
