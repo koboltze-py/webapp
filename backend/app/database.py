@@ -58,6 +58,9 @@ _NACHTRAEGLICHE_SPALTEN: dict[str, list[tuple[str, str]]] = {
         ("geloescht_am", "DATETIME"),
         ("geloescht_durch", "VARCHAR(80) NOT NULL DEFAULT ''"),
     ],
+    "sick_reports": [
+        ("mitarbeiter_id", "INTEGER"),
+    ],
 }
 
 # Einmalige Datenmigration: in version2.1 wurde das 3-stufige Rollenmodell

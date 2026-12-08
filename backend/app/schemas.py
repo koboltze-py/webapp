@@ -24,11 +24,21 @@ class ReportBase(BaseModel):
 
 
 class ReportCreate(ReportBase):
-    pass
+    # Nur relevant, wenn für dieselbe Person (siehe
+    # repository.py:find_overlapping, über mitarbeiter_id bzw. ersatzweise
+    # den Namen) bereits eine Krankmeldung mit überschneidendem Zeitraum
+    # existiert: ohne dieses Flag lehnt der Server das Anlegen mit HTTP 409
+    # ab (siehe routers/reports.py), das Frontend fragt dann nach
+    # Bestätigung. Fließt NICHT in die eigentliche Krankmeldung ein
+    # (exclude in routers/reports.py).
+    trotz_ueberschneidung_anlegen: Optional[bool] = None
 
 
 class ReportUpdate(ReportBase):
-    pass
+    # Siehe ReportCreate.trotz_ueberschneidung_anlegen - greift hier
+    # zusätzlich, wenn eine Bearbeitung (Zeitraum/Name) eine Überschneidung
+    # mit einer ANDEREN, weiterhin bestehenden Krankmeldung erzeugt.
+    trotz_ueberschneidung_anlegen: Optional[bool] = None
 
 
 class ReportOut(ReportBase):
@@ -36,8 +46,22 @@ class ReportOut(ReportBase):
 
     # int bei lokaler SQLite-Datenbank, str (UUID) bei dauerhafter Supabase-Anbindung
     id: Union[int, str]
+    # Automatisch aus `employee` aufgelöst (siehe
+    # repository.py:_resolve_mitarbeiter/_resolve_mitarbeiter_id), None wenn
+    # keine eindeutige Zuordnung möglich war. Grundlage für
+    # find_overlapping (siehe oben) - ersetzt den reinen Namensvergleich,
+    # über den zuvor dieselbe Person mehrfach unbemerkt krankgemeldet
+    # werden konnte.
+    mitarbeiter_id: Optional[Union[int, str]] = None
     created_at: datetime
     updated_at: datetime
+    # Nicht gespeichert, sondern bei JEDER Anlage/Bearbeitung serverseitig neu
+    # berechnet (siehe routers/reports.py:sync_dienstplan_krank_status): die
+    # Tage, an denen der Krank-Status bestehender Dienstplan-Einträge dieser
+    # Person dadurch automatisch gesetzt wurde - fürs Frontend als Info/
+    # Warnung an die:den Disponent:in (umgekehrte Richtung zu
+    # DienstplanEintragUpdate.auch_krankmeldung_loeschen).
+    dienstplan_sync_tage: list[date] = Field(default_factory=list)
 
 
 class CaremanUpdate(BaseModel):
@@ -227,7 +251,11 @@ class DienstplanEintragOut(BaseModel):
 class DienstplanEintragCreate(BaseModel):
     """Manuelles Hinzufügen einer einzelnen Person zu einem Tagesdienstplan
     (unabhängig von einem Excel-Import), siehe
-    routers/dienstplan.py:create_dienstplan_eintrag."""
+    routers/dienstplan.py:create_dienstplan_eintrag. Der Krank-Status wird
+    dabei NICHT entgegengenommen, sondern automatisch anhand bestehender
+    Krankmeldungen gesetzt (siehe _hat_laufende_krankmeldung/
+    sync_dienstplan_krank_status) - Krankmeldungen entstehen ausschließlich
+    über die Krankmeldungen-Seite (siehe routers/reports.py)."""
 
     datum: date
     mitarbeiter_name: str = Field(..., min_length=1, max_length=150)
@@ -235,13 +263,16 @@ class DienstplanEintragCreate(BaseModel):
     dienst_kategorie: Optional[str] = Field(None, max_length=20)
     start_zeit: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
     end_zeit: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
-    ist_krank: bool = False
     ist_bulmorfahrer: bool = False
     notiz: str = Field("", max_length=500)
 
 
 class DienstplanEintragUpdate(BaseModel):
-    ist_krank: Optional[bool] = None
+    """Der Krank-Status (ist_krank) ist hier bewusst NICHT editierbar -
+    Krankmeldungen entstehen ausschließlich über die Krankmeldungen-Seite
+    (siehe routers/reports.py) und werden von dort automatisch in den
+    Dienstplan übernommen (siehe sync_dienstplan_krank_status)."""
+
     ist_bulmorfahrer: Optional[bool] = None
     ausgeschlossen: Optional[bool] = None
     start_zeit: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
@@ -252,11 +283,6 @@ class DienstplanEintragUpdate(BaseModel):
     # Plausibilitätsgrenze (12 Stunden), keine fachliche Begrenzung.
     verspaetung_minuten: Optional[int] = Field(None, ge=0, le=720)
     notiz: Optional[str] = Field(None, max_length=500)
-    # Nur relevant, wenn ist_krank von true auf false wechselt: löscht dann
-    # zusätzlich die passende(n) laufende(n) Krankmeldung(en) dieser Person
-    # für diesen Tag (siehe routers/dienstplan.py). Fließt NICHT in die
-    # eigentliche Dienstplan-Aktualisierung ein (exclude_unset/exclude_none).
-    auch_krankmeldung_loeschen: Optional[bool] = None
 
 
 class DienstplanQuelle(BaseModel):
@@ -390,6 +416,13 @@ class DienstplanImportResult(BaseModel):
     anzahl_bulmorfahrer: int = 0
     unbekannte_dienste: list[str] = []
     krank_ohne_meldung: list[KrankOhneMeldung] = []
+    # Namen, die beim Import selbst (noch) nicht als "KRANK" markiert waren,
+    # für die aber bereits eine laufende Krankmeldung existiert - wurden
+    # automatisch nachträglich als krank eingetragen (siehe
+    # routers/dienstplan.py:import_dienstplan, sync_dienstplan_krank_status).
+    # Krankmeldungen selbst entstehen ausschließlich über die
+    # Krankmeldungen-Seite, nicht mehr über den Dienstplan.
+    automatisch_krank_markiert: list[str] = []
     nicht_zugeordnete_mitarbeiter: list[NichtZugeordneterMitarbeiter] = []
     unsichere_zuordnungen: list[UnsichereZuordnung] = []
     error: Optional[str] = None

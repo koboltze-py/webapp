@@ -14,6 +14,15 @@ class SickReport(Base):
     id = Column(Integer, primary_key=True, index=True)
     reported_at = Column(Date, nullable=False)
     employee = Column(String(150), nullable=False)
+    # Verknüpfung zu den Personal-Stammdaten (siehe mitarbeiter_matching.py),
+    # bewusst ohne Fremdschlüssel-Zwang (wie bei DienstplanEintrag.mitarbeiter_id):
+    # wird beim Anlegen/Bearbeiten automatisch aufgelöst (siehe
+    # repository.py:SqliteReportsRepository._resolve_mitarbeiter) und bleibt
+    # None, wenn `employee` keinem (eindeutigen) Stammdatensatz entspricht.
+    # Grundlage für die Erkennung überschneidender Krankmeldungen derselben
+    # Person (siehe routers/reports.py:find_overlapping), die zuvor nur über
+    # den freien Textvergleich von `employee` möglich war.
+    mitarbeiter_id = Column(Integer, nullable=True, index=True)
     sick_from = Column(Date, nullable=False)
     sick_to = Column(Date, nullable=False)
     call_at = Column(Time, nullable=True)

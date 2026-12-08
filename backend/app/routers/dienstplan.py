@@ -20,7 +20,6 @@ from ..dienstplan_export import export_dienstplan_excel
 from ..dienstplan_parser import BEKANNTE_KUERZEL, parse_dienstplan_excel
 from ..dienstplan_sortierung import kategorisiere_und_sortiere
 from ..excel_export import export_tabelle_excel
-from ..mitarbeiter_historie import record_ereignis
 from ..mitarbeiter_matching import ist_mitarbeiter_name_bekannt, ordne_mitarbeiter_zu
 from ..modules_repository import get_dienstplan_repository, get_mitarbeiter_repository
 from ..repository import ReportsRepository, get_reports_repository
@@ -94,16 +93,6 @@ def _employee_zu_dienstplan_name(employee: str) -> str:
     return employee.strip()
 
 
-def _dienstplan_name_zu_employee(mitarbeiter_name: str) -> str:
-    """Kehrt obige Konvertierung um ('Vorname Nachname' -> 'Nachname,
-    Vorname'), für den Abgleich mit Krankmeldungen beim Entfernen des
-    Krank-Status (siehe update_dienstplan_eintrag)."""
-    teile = (mitarbeiter_name or "").strip().split(" ", 1)
-    if len(teile) == 2:
-        return f"{teile[1]}, {teile[0]}"
-    return mitarbeiter_name or ""
-
-
 def _virtuelle_krank_eintraege(
     dienstplan_repo: Any, reports_repo: ReportsRepository, von: Optional[date], bis: Optional[date]
 ) -> List[dict[str, Any]]:
@@ -168,6 +157,87 @@ def _krank_ohne_meldung(
         for name in sorted(krank_namen)
         if name.strip().lower() not in bereits_gemeldet
     ]
+
+
+def _hat_laufende_krankmeldung(mitarbeiter_name: str, tag: date, reports_repo: ReportsRepository) -> bool:
+    """True, wenn für 'mitarbeiter_name' (Dienstplan-Namensformat) am
+    angegebenen Tag eine laufende Krankmeldung existiert - Grundlage dafür,
+    beim Laden eines Dienstplans (Excel-Import/manuelles Hinzufügen, siehe
+    import_dienstplan/create_dienstplan_eintrag) den Krank-Status
+    automatisch einzutragen. Ohne diese Prüfung würde
+    sync_dienstplan_krank_status(soll_krank=True) - das für den
+    GEGENGESETZTEN Aufrufkontext (Krankmeldung anlegen, siehe
+    routers/reports.py) keine eigene Existenzprüfung macht, weil der
+    Aufrufer dort die Krankmeldung gerade selbst angelegt hat - hier jede
+    importierte/hinzugefügte Person unabhängig von einer tatsächlichen
+    Krankmeldung als krank markieren."""
+    name = mitarbeiter_name.strip().casefold()
+    return any(
+        _employee_zu_dienstplan_name(r["employee"]).strip().casefold() == name
+        and r["sick_from"] <= tag <= r["sick_to"]
+        for r in (_row_to_report_dict(r) for r in reports_repo.list_reports())
+    )
+
+
+def sync_dienstplan_krank_status(
+    employee: str, von: date, bis: date, *, soll_krank: bool,
+    repo: Any, reports_repo: ReportsRepository, role: str, actor_username: str,
+) -> List[date]:
+    """Gleicht den Krank-Status bestehender (nicht gelöschter) Dienstplan-
+    Einträge einer Person automatisch mit ihren Krankmeldungen ab - das
+    Gegenstück zur Krankmeldungs-Erstellung/-Löschung beim Setzen/Entfernen
+    des Krank-Status IM Dienstplan (siehe update_dienstplan_eintrag /
+    auch_krankmeldung_loeschen). Wird von routers/reports.py bei jedem
+    Anlegen, Bearbeiten und Löschen einer Krankmeldung aufgerufen, damit
+    beide Seiten synchron bleiben; die zurückgegebene Tage-Liste zeigt das
+    Frontend als Info/Warnung an (siehe index.html).
+
+    soll_krank=True:  setzt ist_krank=True für 'employee' an allen Tagen in
+                       [von, bis], an denen bereits ein Dienstplan-Eintrag
+                       existiert (Excel-Import oder manuell hinzugefügt).
+    soll_krank=False: entfernt ist_krank wieder - außer ein Tag wird noch
+                       von einer ANDEREN, weiterhin bestehenden Krankmeldung
+                       derselben Person abgedeckt (z. B. bei sich
+                       überschneidenden/direkt angrenzenden Meldungen) -
+                       dann bleibt er unverändert krank markiert.
+
+    Tage OHNE eigenen Dienstplan-Eintrag sind hiervon nicht betroffen - dort
+    übernimmt weiterhin die rein lesende virtuelle Krank-Überlagerung
+    (siehe _virtuelle_krank_eintraege) die Anzeige."""
+    if bis < von:
+        return []
+    name = _employee_zu_dienstplan_name(employee).strip().casefold()
+    rows = [_row_to_dict(r) for r in repo.list_eintraege(von, bis)]
+    betroffene = [
+        r for r in rows
+        if (r.get("mitarbeiter_name") or "").strip().casefold() == name and bool(r.get("ist_krank")) != soll_krank
+    ]
+    if not betroffene:
+        return []
+    andere_reports = [_row_to_report_dict(r) for r in reports_repo.list_reports()] if not soll_krank else []
+    geaenderte_tage: List[date] = []
+    for eintrag in betroffene:
+        tag = eintrag["datum"]
+        if not soll_krank and any(
+            _employee_zu_dienstplan_name(r["employee"]).strip().casefold() == name
+            and r["sick_from"] <= tag <= r["sick_to"]
+            for r in andere_reports
+        ):
+            continue
+        repo.update_eintrag(eintrag["id"], {"ist_krank": soll_krank}, role, actor_username, aktion="BEARBEITET")
+        geaenderte_tage.append(tag)
+        _sichere_tagesdienstplan_snapshot(tag, repo, reports_repo, actor_username)
+        _sichere_aenderungen_snapshot(tag, repo)
+        _protokolliere_tagesaenderung(
+            tag, aktion="BEARBEITET", mitarbeiter_name=eintrag["mitarbeiter_name"],
+            actor_username=actor_username, actor_role=role,
+            beschreibung=(
+                f"Krank-Status automatisch {'gesetzt' if soll_krank else 'entfernt'} "
+                f"(ausgelöst durch Krankmeldung von {employee})."
+            ),
+        )
+    geaenderte_tage.sort()
+    return geaenderte_tage
 
 
 def _row_to_dict(row: Any) -> dict[str, Any]:
@@ -330,6 +400,24 @@ def get_quelle(
     """Woher die angezeigten Daten stammen (Excel-Dateiname + Importzeitpunkt),
     damit sichtbar ist, dass von der importierten Datenbank gearbeitet wird."""
     return repo.get_quelle(datum)
+
+
+@router.get("/tage-mit-eintraegen", response_model=List[date])
+def get_tage_mit_eintraegen(
+    von: date,
+    bis: date,
+    repo=Depends(get_dienstplan_repository),
+    role: str = Depends(get_current_role),
+):
+    """Liefert alle Tage im angefragten Zeitraum, für die bereits mindestens
+    ein Dienstplan-Eintrag hinterlegt ist (Excel-Import oder manuell
+    hinzugefügt, auch weich gelöschte) - Grundlage für die Markierung im
+    Kalender-Datumsfeld im Frontend (siehe dienstplanDatum /
+    ladeDienstplanKalenderUebersicht in index.html)."""
+    if bis < von:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="'Bis' darf nicht vor 'Von' liegen.")
+    rows = [_row_to_dict(r) for r in repo.list_eintraege(von, bis, mit_geloeschten=True)]
+    return sorted({r["datum"] for r in rows})
 
 
 @router.get("/export")
@@ -544,6 +632,16 @@ def create_dienstplan_eintrag(
     data["hinzugefuegt_durch"] = actor_username
     row = repo.create_eintrag(payload.datum, data, role, actor_username)
     ergebnis = kategorisiere_und_sortiere([_row_to_dict(row)])[0]
+    # Prüft, ob für diese Person an diesem Tag bereits eine laufende
+    # Krankmeldung existiert, und trägt den Krank-Status ggf. automatisch
+    # ein - unabhängig davon, was beim manuellen Hinzufügen selbst für
+    # "Krank" ausgewählt wurde. Krankmeldungen selbst entstehen
+    # ausschließlich über die Krankmeldungen-Seite (siehe routers/reports.py).
+    if _hat_laufende_krankmeldung(payload.mitarbeiter_name, payload.datum, reports_repo) and sync_dienstplan_krank_status(
+        payload.mitarbeiter_name, payload.datum, payload.datum, soll_krank=True,
+        repo=repo, reports_repo=reports_repo, role=role, actor_username=actor_username,
+    ):
+        ergebnis = kategorisiere_und_sortiere([_row_to_dict(repo.get_eintrag(ergebnis["id"]))])[0]
     _sichere_tagesdienstplan_snapshot(payload.datum, repo, reports_repo, actor_username)
     _sichere_aenderungen_snapshot(payload.datum, repo)
     _protokolliere_tagesaenderung(
@@ -635,14 +733,12 @@ def update_dienstplan_eintrag(
     reports_repo: ReportsRepository = Depends(get_reports_repository),
     role: str = Depends(require_disponent),
 ):
-    auch_krankmeldung_loeschen = bool(payload.auch_krankmeldung_loeschen)
-    data = payload.model_dump(exclude_unset=True, exclude_none=True, exclude={"auch_krankmeldung_loeschen"})
+    data = payload.model_dump(exclude_unset=True, exclude_none=True)
     if not data:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Keine Änderungen übermittelt.")
     actor_username = request.session.get("username", role)
 
     vorher = _row_to_dict(repo.get_eintrag(eintrag_id))
-    war_krank = bool(vorher.get("ist_krank"))
 
     # Verspätung wird (siehe "Ver."-Popup im Frontend) immer zusammen mit
     # wer/wann gespeichert, damit das in der Auswertung nachvollziehbar ist
@@ -666,31 +762,6 @@ def update_dienstplan_eintrag(
             actor_username=actor_username, actor_role=role,
             beschreibung=f"'{ergebnis['mitarbeiter_name']}': " + "; ".join(aenderungen),
         )
-
-    # Krank-Status wurde gerade entfernt (true -> false): optional die
-    # passende(n) laufende(n) Krankmeldung(en) dieser Person mit löschen
-    # (Nutzer wurde im Frontend vorher gefragt, siehe index.html). Sonst nur
-    # zur Nachvollziehbarkeit in der Mitarbeiter-Historie vermerken.
-    if war_krank and data.get("ist_krank") is False:
-        if auch_krankmeldung_loeschen:
-            employee_name = _dienstplan_name_zu_employee(ergebnis["mitarbeiter_name"]).strip().casefold()
-            alle_reports = [_row_to_report_dict(r) for r in reports_repo.list_reports()]
-            passende = [
-                r for r in alle_reports
-                if r["employee"].strip().casefold() == employee_name
-                and r["sick_from"] <= ergebnis["datum"] <= r["sick_to"]
-            ]
-            for r in passende:
-                reports_repo.delete_report(r["id"], role, actor_username)
-        else:
-            record_ereignis(
-                mitarbeiter_id=ergebnis.get("mitarbeiter_id"),
-                mitarbeiter_name=ergebnis["mitarbeiter_name"],
-                ereignis_typ="dienstplan_krank_aufgehoben",
-                beschreibung=f"Krank-Status im Dienstplan vom {ergebnis['datum']} aufgehoben (Krankmeldung bewusst nicht gelöscht).",
-                bezug_typ="dienstplan", bezug_id=eintrag_id,
-                actor_username=actor_username, actor_role=role,
-            )
 
     record_activity(
         request, aktion="UPDATE", bereich="Dienstplan",
@@ -845,6 +916,21 @@ async def import_dienstplan(
         for info in unsicher_info
     ]
     actor_username = request.session.get("username", role)
+    # Bereits bestehende, laufende Krankmeldungen automatisch im frisch
+    # importierten Dienstplan eintragen - auch wenn die Excel-Datei selbst
+    # die Person (noch) nicht als "KRANK" auswies. Krankmeldungen werden
+    # ausschließlich über die Krankmeldungen-Seite angelegt (siehe
+    # routers/reports.py), hier wird nur geprüft und - falls zutreffend -
+    # der Krank-Status im (gerade geladenen) Dienstplan gesetzt, für Tage in
+    # der Vergangenheit genauso wie in der Zukunft.
+    automatisch_krank_markiert = sorted({
+        name for name in {e["mitarbeiter_name"] for e in eintraege}
+        if _hat_laufende_krankmeldung(name, tag, reports_repo)
+        and sync_dienstplan_krank_status(
+            name, tag, tag, soll_krank=True,
+            repo=repo, reports_repo=reports_repo, role=role, actor_username=actor_username,
+        )
+    })
     _sichere_tagesdienstplan_snapshot(tag, repo, reports_repo, actor_username)
     _protokolliere_tagesaenderung(
         tag, aktion="IMPORT", actor_username=actor_username, actor_role=role,
@@ -861,10 +947,11 @@ async def import_dienstplan(
         success=True,
         datum=tag,
         anzahl_eintraege=len(eintraege),
-        anzahl_krank=sum(1 for e in eintraege if e["ist_krank"]),
+        anzahl_krank=sum(1 for e in eintraege if e["ist_krank"]) + len(automatisch_krank_markiert),
         anzahl_bulmorfahrer=sum(1 for e in eintraege if e["ist_bulmorfahrer"]),
         unbekannte_dienste=ergebnis["unbekannte_dienste"],
         krank_ohne_meldung=_krank_ohne_meldung(eintraege, tag, reports_repo),
+        automatisch_krank_markiert=automatisch_krank_markiert,
         nicht_zugeordnete_mitarbeiter=nicht_zugeordnet,
         unsichere_zuordnungen=unsicher,
     )

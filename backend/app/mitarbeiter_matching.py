@@ -49,6 +49,29 @@ def zu_dienstplan_format(name: str) -> str:
     return name.strip()
 
 
+def zu_krankmeldungs_format(name: str) -> str:
+    """Kehrt zu_dienstplan_format() um: 'Vorname Nachname' -> 'Nachname,
+    Vorname'; Namen, die bereits ein Komma enthalten (schon im
+    Krankmeldungs-Format), bleiben unveraendert.
+
+    Wird beim Anlegen/Bearbeiten einer Krankmeldung verwendet (siehe
+    repository.py: SqliteReportsRepository/SupabaseReportsRepository
+    .create_report/.update_report), damit SickReport.employee UNABHÄNGIG
+    vom Eingabeweg (normales Krankmeldungs-Formular ODER Krank-Popup im
+    Dienstplan, das den Namen bisher unveraendert im Dienstplan-Format
+    schickte) immer im selben Format gespeichert wird - vorher führte das
+    dazu, dass der namensbasierte Abgleich beim Entfernen des Krank-Status
+    im Dienstplan (routers/dienstplan.py:update_dienstplan_eintrag) die
+    über das Popup angelegte Krankmeldung nicht fand."""
+    name = (name or "").strip()
+    if "," in name:
+        return name
+    teile = name.split(" ", 1)
+    if len(teile) == 2:
+        return f"{teile[1]}, {teile[0]}"
+    return name
+
+
 def _mitarbeiter_felder(m: Any) -> tuple[str, str]:
     vorname = m["vorname"] if isinstance(m, dict) else m.vorname
     nachname = m["nachname"] if isinstance(m, dict) else m.nachname
