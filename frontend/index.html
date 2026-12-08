@@ -338,7 +338,6 @@ td button{padding:5px 10px;font-size:12.5px}
               <div><label for="dpAddKategorie">Dienst</label><input id="dpAddKategorie" maxlength="20" placeholder="z. B. T, N, DT"></div>
               <div><label for="dpAddBeginn">Beginn</label><input id="dpAddBeginn" type="time"></div>
               <div><label for="dpAddEnde">Ende</label><input id="dpAddEnde" type="time"></div>
-              <div><label for="dpAddKrank">Krank</label><select id="dpAddKrank"><option value="false">Nein</option><option value="true">Ja</option></select></div>
               <div><label for="dpAddBulli">Bulmor-Fahrer:in</label><select id="dpAddBulli"><option value="false">Nein</option><option value="true">Ja</option></select></div>
               <div class="wide"><label for="dpAddNotiz">Notiz</label><input id="dpAddNotiz" maxlength="500"></div>
             </div>
@@ -348,9 +347,9 @@ td button{padding:5px 10px;font-size:12.5px}
         </section>
         <section class="card hidden" id="dienstplanEditCard">
           <h2>Eintrag bearbeiten: <span id="dienstplanEditName"></span></h2>
+          <p class="small muted">Krank-Status: <strong id="dienstplanEditKrankStatus">–</strong> (wird automatisch anhand bestehender Krankmeldungen gesetzt, siehe Krankmeldungen-Seite).</p>
           <form id="dienstplanEditForm">
             <div class="grid">
-              <div><label for="dpEditKrank">Krank</label><select id="dpEditKrank"><option value="false">Nein</option><option value="true">Ja</option></select></div>
               <div><label for="dpEditBulli">Bulmor-Fahrer:in</label><select id="dpEditBulli"><option value="false">Nein</option><option value="true">Ja</option></select></div>
               <div><label for="dpEditBeginn">Beginn</label><input id="dpEditBeginn" type="time"></div>
               <div><label for="dpEditEnde">Ende</label><input id="dpEditEnde" type="time"></div>
@@ -1254,7 +1253,7 @@ function oeffneMitarbeiterAnlegenMitVorbelegung(vorname,nachname,herkunftsName){
 $('dienstplanLaden').onclick=loadDienstplan;
 $('dienstplanGeloeschteAnzeigen').addEventListener('change',loadDienstplan);
 $('dienstplanHinzufuegenOeffnen').onclick=()=>{
-  $('dienstplanHinzufuegenForm').reset();$('dpAddKrank').value='false';$('dpAddBulli').value='false';
+  $('dienstplanHinzufuegenForm').reset();$('dpAddBulli').value='false';
   msg('dienstplanHinzufuegenMessage','');
   $('dienstplanHinzufuegenCard').classList.remove('hidden');
   $('dienstplanHinzufuegenCard').scrollIntoView({behavior:'smooth',block:'center'});
@@ -1268,7 +1267,6 @@ $('dienstplanHinzufuegenForm').onsubmit=async e=>{
     dienst_kategorie:$('dpAddKategorie').value.trim()||null,
     start_zeit:$('dpAddBeginn').value||null,
     end_zeit:$('dpAddEnde').value||null,
-    ist_krank:$('dpAddKrank').value==='true',
     ist_bulmorfahrer:$('dpAddBulli').value==='true',
     notiz:$('dpAddNotiz').value.trim(),
   };
@@ -1591,7 +1589,7 @@ function openDienstplanEdit(e){
   dienstplanEditingId=e.id;
   dienstplanEditingEntry=e;
   $('dienstplanEditName').textContent=e.mitarbeiter_name;
-  $('dpEditKrank').value=String(e.ist_krank);
+  $('dienstplanEditKrankStatus').textContent=e.ist_krank?'Krank':'Nicht krank';
   $('dpEditBulli').value=String(e.ist_bulmorfahrer);
   $('dpEditBeginn').value=e.start_zeit||'';
   $('dpEditEnde').value=e.end_zeit||'';
@@ -1655,29 +1653,15 @@ $('dienstplanVerForm').onsubmit=async e=>{
 $('dienstplanEditForm').onsubmit=async e=>{
   e.preventDefault();
   if(!dienstplanEditingId)return;
-  const warKrank=!!(dienstplanEditingEntry&&dienstplanEditingEntry.ist_krank);
-  const istJetztKrank=$('dpEditKrank').value==='true';
-  // Krank-Status wird gerade entfernt: vorher fragen, ob die zugehörige(n)
-  // laufende(n) Krankmeldung(en) dieser Person für diesen Tag ebenfalls
-  // gelöscht werden sollen (siehe routers/dienstplan.py).
-  let auchKrankmeldungLoeschen=false;
-  if(warKrank&&!istJetztKrank){
-    auchKrankmeldungLoeschen=window.confirm(
-      'Der Krank-Status von '+(dienstplanEditingEntry.mitarbeiter_name||'')+' wurde entfernt.\n\n'
-      +'Soll die zugehörige Krankmeldung für diesen Tag ebenfalls gelöscht werden?'
-    );
-  }
   const payload={
-    ist_krank:istJetztKrank,
     ist_bulmorfahrer:$('dpEditBulli').value==='true',
     start_zeit:$('dpEditBeginn').value||null,
     end_zeit:$('dpEditEnde').value||null,
     notiz:$('dpEditNotiz').value,
-    auch_krankmeldung_loeschen:auchKrankmeldungLoeschen,
   };
   try{
     await api('/api/dienstplan/'+dienstplanEditingId,{method:'PUT',body:JSON.stringify(payload)});
-    msg('dienstplanEditMessage',auchKrankmeldungLoeschen?'Gespeichert, Krankmeldung gelöscht.':'Gespeichert.');
+    msg('dienstplanEditMessage','Gespeichert.');
     $('dienstplanEditCard').classList.add('hidden');
     if(!$('dienstplanAenderungenCard').classList.contains('hidden'))await loadDienstplanAudit();
     dienstplanEditingId=null;dienstplanEditingEntry=null;

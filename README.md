@@ -270,10 +270,13 @@ automatisch in der lokalen SQLite-Datenbank statt in Supabase.
   `backend/app/mitarbeiter_matching.py`). Nicht zuordenbare oder nur
   unsicher zugeordnete Namen werden im Importergebnis gesondert
   aufgeführt (zur manuellen Prüfung), blockieren den Import aber nicht.
-- Krank-Status im Dienstplan entfernen: Wird eine Person im Dienstplan
-  wieder auf "nicht krank" gesetzt, wird vorher gefragt, ob die passende
-  laufende Krankmeldung ebenfalls gelöscht werden soll (siehe
-  `routers/dienstplan.py`, Feld `auch_krankmeldung_loeschen`)
+- Der Krank-Status im Dienstplan ist NICHT manuell editierbar (weder beim
+  Bearbeiten noch beim manuellen Hinzufügen) - er ergibt sich ausschließlich
+  aus dem Excel-Import selbst sowie automatisch aus bestehenden
+  Krankmeldungen (siehe unten, "Schutz vor doppelt angelegten
+  Krankmeldungen"). Um den Krank-Status zu beenden, muss die zugehörige
+  Krankmeldung über die Krankmeldungen-Seite bearbeitet/gelöscht werden -
+  das trägt sich dann automatisch in den Dienstplan ein.
 - **Mitarbeiter-Historie**: je Mitarbeiter:in wird nachvollziehbar
   protokolliert, wie oft/wann krank gemeldet wurde (inkl. Kranktage
   gesamt), wann Krankmeldungen storniert/gelöscht wurden und wann sich die
@@ -565,8 +568,8 @@ Erfassung weiterhin möglich bleibt.
 
 Das greift unabhängig davon, über welches Formular die Krankmeldung
 angelegt wird - Krankmeldungen entstehen ohnehin ausschließlich über die
-Krankmeldungen-Seite (siehe Abschnitt 3, "Krank-Status im Dienstplan
-entfernen").
+Krankmeldungen-Seite, der Dienstplan selbst bietet dafür keine eigene
+Eingabemöglichkeit (mehr).
 
 ### Verspätungen erfassen ("Ver."-Button) und auswerten
 

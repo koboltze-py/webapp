@@ -20,7 +20,6 @@ from ..dienstplan_export import export_dienstplan_excel
 from ..dienstplan_parser import BEKANNTE_KUERZEL, parse_dienstplan_excel
 from ..dienstplan_sortierung import kategorisiere_und_sortiere
 from ..excel_export import export_tabelle_excel
-from ..mitarbeiter_historie import record_ereignis
 from ..mitarbeiter_matching import ist_mitarbeiter_name_bekannt, ordne_mitarbeiter_zu
 from ..modules_repository import get_dienstplan_repository, get_mitarbeiter_repository
 from ..repository import ReportsRepository, get_reports_repository
@@ -734,14 +733,12 @@ def update_dienstplan_eintrag(
     reports_repo: ReportsRepository = Depends(get_reports_repository),
     role: str = Depends(require_disponent),
 ):
-    auch_krankmeldung_loeschen = bool(payload.auch_krankmeldung_loeschen)
-    data = payload.model_dump(exclude_unset=True, exclude_none=True, exclude={"auch_krankmeldung_loeschen"})
+    data = payload.model_dump(exclude_unset=True, exclude_none=True)
     if not data:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Keine Änderungen übermittelt.")
     actor_username = request.session.get("username", role)
 
     vorher = _row_to_dict(repo.get_eintrag(eintrag_id))
-    war_krank = bool(vorher.get("ist_krank"))
 
     # Verspätung wird (siehe "Ver."-Popup im Frontend) immer zusammen mit
     # wer/wann gespeichert, damit das in der Auswertung nachvollziehbar ist
@@ -765,40 +762,6 @@ def update_dienstplan_eintrag(
             actor_username=actor_username, actor_role=role,
             beschreibung=f"'{ergebnis['mitarbeiter_name']}': " + "; ".join(aenderungen),
         )
-
-    # Krank-Status wurde gerade entfernt (true -> false): optional die
-    # passende(n) laufende(n) Krankmeldung(en) dieser Person mit löschen
-    # (Nutzer wurde im Frontend vorher gefragt, siehe index.html). Sonst nur
-    # zur Nachvollziehbarkeit in der Mitarbeiter-Historie vermerken.
-    if war_krank and data.get("ist_krank") is False:
-        if auch_krankmeldung_loeschen:
-            # Abgleich über das Dienstplan-Namensformat (wie bei
-            # _virtuelle_krank_eintraege/_krank_ohne_meldung/
-            # sync_dienstplan_krank_status): verträgt beide
-            # Krankmeldungs-Namensformate ("Nachname, Vorname" UND - z. B.
-            # über das Krank-Popup angelegt - bereits "Vorname Nachname").
-            # Seit repository.py die Krankmeldung beim Speichern IMMER auf
-            # "Nachname, Vorname" normalisiert (siehe
-            # mitarbeiter_matching.zu_krankmeldungs_format), betrifft das
-            # vor allem ältere, davor angelegte Krankmeldungen.
-            dienstplan_name = ergebnis["mitarbeiter_name"].strip().casefold()
-            alle_reports = [_row_to_report_dict(r) for r in reports_repo.list_reports()]
-            passende = [
-                r for r in alle_reports
-                if _employee_zu_dienstplan_name(r["employee"]).strip().casefold() == dienstplan_name
-                and r["sick_from"] <= ergebnis["datum"] <= r["sick_to"]
-            ]
-            for r in passende:
-                reports_repo.delete_report(r["id"], role, actor_username)
-        else:
-            record_ereignis(
-                mitarbeiter_id=ergebnis.get("mitarbeiter_id"),
-                mitarbeiter_name=ergebnis["mitarbeiter_name"],
-                ereignis_typ="dienstplan_krank_aufgehoben",
-                beschreibung=f"Krank-Status im Dienstplan vom {ergebnis['datum']} aufgehoben (Krankmeldung bewusst nicht gelöscht).",
-                bezug_typ="dienstplan", bezug_id=eintrag_id,
-                actor_username=actor_username, actor_role=role,
-            )
 
     record_activity(
         request, aktion="UPDATE", bereich="Dienstplan",

@@ -251,7 +251,11 @@ class DienstplanEintragOut(BaseModel):
 class DienstplanEintragCreate(BaseModel):
     """Manuelles Hinzufügen einer einzelnen Person zu einem Tagesdienstplan
     (unabhängig von einem Excel-Import), siehe
-    routers/dienstplan.py:create_dienstplan_eintrag."""
+    routers/dienstplan.py:create_dienstplan_eintrag. Der Krank-Status wird
+    dabei NICHT entgegengenommen, sondern automatisch anhand bestehender
+    Krankmeldungen gesetzt (siehe _hat_laufende_krankmeldung/
+    sync_dienstplan_krank_status) - Krankmeldungen entstehen ausschließlich
+    über die Krankmeldungen-Seite (siehe routers/reports.py)."""
 
     datum: date
     mitarbeiter_name: str = Field(..., min_length=1, max_length=150)
@@ -259,13 +263,16 @@ class DienstplanEintragCreate(BaseModel):
     dienst_kategorie: Optional[str] = Field(None, max_length=20)
     start_zeit: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
     end_zeit: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
-    ist_krank: bool = False
     ist_bulmorfahrer: bool = False
     notiz: str = Field("", max_length=500)
 
 
 class DienstplanEintragUpdate(BaseModel):
-    ist_krank: Optional[bool] = None
+    """Der Krank-Status (ist_krank) ist hier bewusst NICHT editierbar -
+    Krankmeldungen entstehen ausschließlich über die Krankmeldungen-Seite
+    (siehe routers/reports.py) und werden von dort automatisch in den
+    Dienstplan übernommen (siehe sync_dienstplan_krank_status)."""
+
     ist_bulmorfahrer: Optional[bool] = None
     ausgeschlossen: Optional[bool] = None
     start_zeit: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
@@ -276,11 +283,6 @@ class DienstplanEintragUpdate(BaseModel):
     # Plausibilitätsgrenze (12 Stunden), keine fachliche Begrenzung.
     verspaetung_minuten: Optional[int] = Field(None, ge=0, le=720)
     notiz: Optional[str] = Field(None, max_length=500)
-    # Nur relevant, wenn ist_krank von true auf false wechselt: löscht dann
-    # zusätzlich die passende(n) laufende(n) Krankmeldung(en) dieser Person
-    # für diesen Tag (siehe routers/dienstplan.py). Fließt NICHT in die
-    # eigentliche Dienstplan-Aktualisierung ein (exclude_unset/exclude_none).
-    auch_krankmeldung_loeschen: Optional[bool] = None
 
 
 class DienstplanQuelle(BaseModel):
