@@ -192,16 +192,19 @@ Einmalige Einrichtung in Supabase:
    `Supabase-Sicherung\sql\mitarbeiter_historie_und_benutzer_aktivitaet.sql`
    ausführen (ergänzt `dienstplan.mitarbeiter_id` sowie die beiden neuen
    Tabellen `mitarbeiter_ereignis` und `benutzer_aktivitaet`).
-5. `Supabase-Sicherung\config.json` um `"login_email_mitarbeiter"` ergänzen
+5. `Supabase-Sicherung\sql\sick_reports_mitarbeiter_id.sql` ausführen
+   (ergänzt `sick_reports.mitarbeiter_id` - Grundlage für den Schutz vor
+   doppelt angelegten Krankmeldungen, siehe Abschnitt 3).
+6. `Supabase-Sicherung\config.json` um `"login_email_mitarbeiter"` ergänzen
    (siehe `config.example.json`).
-6. In `backend\.env` die drei Service-Passwörter eintragen, mit denen sich
+7. In `backend\.env` die drei Service-Passwörter eintragen, mit denen sich
    das Backend selbst (nicht die Mitarbeitenden) bei Bedarf bei Supabase
    anmeldet: `TIER_SERVICE_PASSWORD_ADMIN`, `TIER_SERVICE_PASSWORD_DISPONENT`
    (Passwörter der beiden bestehenden Konten), `TIER_SERVICE_PASSWORD_MITARBEITER`
    (Passwort des neuen dritten Kontos). Die neue Rollenstufe "schichtleitung"
    (siehe Abschnitt 8) nutzt dabei automatisch dasselbe Supabase-Konto wie
    "admin" (kein eigenes Service-Passwort nötig).
-7. Backend neu starten (`start_app.bat`).
+8. Backend neu starten (`start_app.bat`).
 
 Ohne diese Einrichtung funktionieren die Sammel-Logins unverändert weiter;
 Einzel-Logins beantworten den Login-Versuch dann mit „Service-Konten
@@ -212,7 +215,12 @@ automatisch in der lokalen SQLite-Datenbank statt in Supabase.
 ## 3. Funktionsumfang
 
 - Krankmeldung erfassen, bearbeiten, löschen (Rollenstufen Disponent/
-  Schichtleitung/Admin)
+  Schichtleitung/Admin). Wird dabei automatisch einem Mitarbeiter-
+  Stammdatensatz zugeordnet (`mitarbeiter_id`, wie beim Dienstplan-Import) -
+  verhindert, dass für dieselbe Person unbemerkt mehrfach eine Krankmeldung
+  mit überschneidendem Zeitraum angelegt wird (HTTP 409 mit Hinweis, außer
+  bewusst bestätigt, siehe Abschnitt "Schutz vor doppelt angelegten
+  Krankmeldungen" weiter unten)
 - Übersicht mit Filtern (Heute/Gestern/Monat/Zeitraum/Mitarbeitersuche)
 - 4 Rollenstufen **Mitarbeiter** < **Disponent** < **Schichtleitung** <
   **Admin** - Details und Rechte je Stufe siehe Abschnitt 8
@@ -527,6 +535,26 @@ erscheinen danach zwei handlungsfähige Hinweis-Listen:
 
 Beide Aktionen erzeugen - wie alle anderen Dienstplan-Änderungen - einen
 Eintrag im Tab "Änderungen" und im Tagesprotokoll (siehe unten).
+
+### Schutz vor doppelt angelegten Krankmeldungen
+
+Jede Krankmeldung wird beim Anlegen/Bearbeiten (wie Dienstplan-Einträge,
+siehe oben) automatisch per `employee`-Namen einem Mitarbeiter-
+Stammdatensatz zugeordnet (`sick_reports.mitarbeiter_id`,
+`mitarbeiter_matching.ordne_mitarbeiter_zu`). Darauf aufbauend prüft der
+Server bei jedem Anlegen/Bearbeiten, ob für **dieselbe Person** (über
+`mitarbeiter_id`, ersatzweise über den Namen bei älteren Datensätzen ohne
+Zuordnung) bereits eine Krankmeldung mit **überschneidendem Zeitraum**
+existiert - und lehnt den Vorgang in diesem Fall mit `HTTP 409` und einem
+Hinweistext ab. Das Frontend fragt dann nach ("... trotzdem anlegen?") und
+wiederholt den Aufruf bei Bestätigung einmal mit
+`trotz_ueberschneidung_anlegen: true`, sodass eine bewusste Mehrfach-
+Erfassung weiterhin möglich bleibt.
+
+Das greift unabhängig davon, auf welchem Weg die Krankmeldung angelegt
+wird - also auch über das Krank-Popup im Dienstplan (siehe "Krank-Status im
+Dienstplan" oben), das vorher ohne jede Prüfung erneut `POST /api/reports`
+aufrufen konnte, wenn z. B. der Krank-Status mehrfach gesetzt wurde.
 
 ### Verspätungen erfassen ("Ver."-Button) und auswerten
 

@@ -32,6 +32,7 @@ from .models import AuditLog, Mitarbeiter, SickReport
 REPORT_FIELDS = (
     "reported_at",
     "employee",
+    "mitarbeiter_id",
     "sick_from",
     "sick_to",
     "call_at",
@@ -65,6 +66,7 @@ def _snapshot_orm(report: SickReport) -> dict[str, Any]:
     return {
         "reported_at": report.reported_at.isoformat() if report.reported_at else None,
         "employee": report.employee,
+        "mitarbeiter_id": report.mitarbeiter_id,
         "sick_from": report.sick_from.isoformat() if report.sick_from else None,
         "sick_to": report.sick_to.isoformat() if report.sick_to else None,
         "call_at": report.call_at.isoformat(timespec="minutes") if report.call_at else None,
@@ -104,9 +106,35 @@ class SqliteReportsRepository:
     def _resolve_mitarbeiter(self, employee_name: str) -> Optional[Mitarbeiter]:
         """Ordnet den Krankmeldungs-Namen ('Nachname, Vorname') einem
         Stammdatensatz zu (siehe mitarbeiter_matching.py), für die
-        Mitarbeiter-Historie."""
+        Mitarbeiter-Historie UND für SickReport.mitarbeiter_id (siehe
+        create_report/update_report)."""
         ergebnis = ordne_mitarbeiter_zu(employee_name, self.db.query(Mitarbeiter).all())
         return ergebnis.mitarbeiter if ergebnis else None
+
+    def resolve_mitarbeiter_id(self, employee_name: str) -> Optional[int]:
+        mitarbeiter = self._resolve_mitarbeiter(employee_name)
+        return mitarbeiter.id if mitarbeiter else None
+
+    def find_overlapping(
+        self, *, mitarbeiter_id: Optional[int], employee: str, von: date, bis: date,
+        ausnahme_report_id: Optional[Any] = None,
+    ) -> list[SickReport]:
+        """Bereits bestehende Krankmeldungen DERSELBEN Person, deren Zeitraum
+        sich mit [von, bis] überschneidet - Grundlage für die
+        Doppel-Anlage-Warnung in routers/reports.py. "Dieselbe Person" heißt:
+        gleiche mitarbeiter_id (zuverlässig, auch bei leicht abweichender
+        Schreibweise), ersatzweise (z. B. bei älteren Datensätzen ohne
+        mitarbeiter_id) derselbe `employee`-Text."""
+        ziel_name = employee.strip().casefold()
+        q = self.db.query(SickReport).filter(SickReport.sick_from <= bis, SickReport.sick_to >= von)
+        if ausnahme_report_id is not None:
+            q = q.filter(SickReport.id != self._coerce_id(ausnahme_report_id))
+        treffer = [
+            r for r in q.all()
+            if (mitarbeiter_id is not None and r.mitarbeiter_id == mitarbeiter_id)
+            or r.employee.strip().casefold() == ziel_name
+        ]
+        return sorted(treffer, key=lambda r: r.sick_from)
 
     def _record_historie(
         self, *, employee_name: str, ereignis_typ: str, beschreibung: str,
@@ -136,6 +164,7 @@ class SqliteReportsRepository:
         _validate_dates(data["sick_from"], data["sick_to"])
         if role != "admin":
             data["careman_done"] = False
+        data["mitarbeiter_id"] = self.resolve_mitarbeiter_id(data["employee"])
 
         report = SickReport(**data)
         self.db.add(report)
@@ -161,6 +190,7 @@ class SqliteReportsRepository:
 
         if role != "admin":
             data["careman_done"] = report.careman_done
+        data["mitarbeiter_id"] = self.resolve_mitarbeiter_id(data["employee"])
 
         for key, value in data.items():
             setattr(report, key, value)
@@ -260,7 +290,7 @@ class SupabaseReportsRepository:
             # Supabase-Sicherung\sql\sick_report_audit.sql).
             print(f"[WARN] Änderungsprotokoll konnte nicht geschrieben werden: {exc}")
 
-    def _resolve_mitarbeiter_id(self, employee_name: str) -> Optional[Any]:
+    def resolve_mitarbeiter_id(self, employee_name: str) -> Optional[Any]:
         try:
             mitarbeiter_liste = self._call(sb.list_rows, sb.MITARBEITER_TABLE, order="nachname.asc")
         except sb.SupabaseError:
@@ -268,12 +298,34 @@ class SupabaseReportsRepository:
         ergebnis = ordne_mitarbeiter_zu(employee_name, mitarbeiter_liste)
         return ergebnis.mitarbeiter.get("id") if ergebnis else None
 
+    def find_overlapping(
+        self, *, mitarbeiter_id: Optional[Any], employee: str, von: date, bis: date,
+        ausnahme_report_id: Optional[Any] = None,
+    ) -> list[dict[str, Any]]:
+        """Siehe SqliteReportsRepository.find_overlapping - gleiche Logik,
+        nur auf den über die Supabase-REST-API geladenen Zeilen (dicts)."""
+        ziel_name = employee.strip().casefold()
+        treffer = []
+        for row in self.list_reports():
+            if ausnahme_report_id is not None and str(row.get("id")) == str(ausnahme_report_id):
+                continue
+            if row.get("sick_from") > bis or row.get("sick_to") < von:
+                continue
+            gleiche_person = (
+                mitarbeiter_id is not None and row.get("mitarbeiter_id") is not None
+                and str(row.get("mitarbeiter_id")) == str(mitarbeiter_id)
+            ) or (row.get("employee") or "").strip().casefold() == ziel_name
+            if gleiche_person:
+                treffer.append(row)
+        treffer.sort(key=lambda r: r["sick_from"])
+        return treffer
+
     def _record_historie(
         self, *, employee_name: str, ereignis_typ: str, beschreibung: str,
         report_id, actor_role: str, actor_username: str, details: Optional[dict] = None,
     ) -> None:
         record_ereignis(
-            mitarbeiter_id=self._resolve_mitarbeiter_id(employee_name),
+            mitarbeiter_id=self.resolve_mitarbeiter_id(employee_name),
             mitarbeiter_name=zu_dienstplan_format(employee_name),
             ereignis_typ=ereignis_typ,
             beschreibung=beschreibung,
@@ -291,6 +343,7 @@ class SupabaseReportsRepository:
         _validate_dates(data["sick_from"], data["sick_to"])
         if role != "admin":
             data["careman_done"] = False
+        data["mitarbeiter_id"] = self.resolve_mitarbeiter_id(data["employee"])
 
         row = self._call(sb.insert_row, sb.REPORTS_TABLE, data)
         self._write_audit(action="INSERT", report_id=row["id"], old_data=None, new_data=_snapshot_dict(row), actor_role=role)
@@ -315,6 +368,7 @@ class SupabaseReportsRepository:
 
         if role != "admin":
             data["careman_done"] = old_row.get("careman_done", False)
+        data["mitarbeiter_id"] = self.resolve_mitarbeiter_id(data["employee"])
         data["updated_at"] = datetime.utcnow()
 
         new_row = self._call(sb.update_row, sb.REPORTS_TABLE, report_id, data)

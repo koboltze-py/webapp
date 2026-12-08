@@ -24,11 +24,21 @@ class ReportBase(BaseModel):
 
 
 class ReportCreate(ReportBase):
-    pass
+    # Nur relevant, wenn für dieselbe Person (siehe
+    # repository.py:find_overlapping, über mitarbeiter_id bzw. ersatzweise
+    # den Namen) bereits eine Krankmeldung mit überschneidendem Zeitraum
+    # existiert: ohne dieses Flag lehnt der Server das Anlegen mit HTTP 409
+    # ab (siehe routers/reports.py), das Frontend fragt dann nach
+    # Bestätigung. Fließt NICHT in die eigentliche Krankmeldung ein
+    # (exclude in routers/reports.py).
+    trotz_ueberschneidung_anlegen: Optional[bool] = None
 
 
 class ReportUpdate(ReportBase):
-    pass
+    # Siehe ReportCreate.trotz_ueberschneidung_anlegen - greift hier
+    # zusätzlich, wenn eine Bearbeitung (Zeitraum/Name) eine Überschneidung
+    # mit einer ANDEREN, weiterhin bestehenden Krankmeldung erzeugt.
+    trotz_ueberschneidung_anlegen: Optional[bool] = None
 
 
 class ReportOut(ReportBase):
@@ -36,6 +46,13 @@ class ReportOut(ReportBase):
 
     # int bei lokaler SQLite-Datenbank, str (UUID) bei dauerhafter Supabase-Anbindung
     id: Union[int, str]
+    # Automatisch aus `employee` aufgelöst (siehe
+    # repository.py:_resolve_mitarbeiter/_resolve_mitarbeiter_id), None wenn
+    # keine eindeutige Zuordnung möglich war. Grundlage für
+    # find_overlapping (siehe oben) - ersetzt den reinen Namensvergleich,
+    # über den zuvor dieselbe Person mehrfach unbemerkt krankgemeldet
+    # werden konnte.
+    mitarbeiter_id: Optional[Union[int, str]] = None
     created_at: datetime
     updated_at: datetime
     # Nicht gespeichert, sondern bei JEDER Anlage/Bearbeitung serverseitig neu

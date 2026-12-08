@@ -386,7 +386,7 @@ td button{padding:5px 10px;font-size:12.5px}
               <div><label for="dpKrankAngenommenVon">Angenommen von</label><input id="dpKrankAngenommenVon" maxlength="150" placeholder="Disponent"></div>
               <div class="wide"><label for="dpKrankNotiz">Bemerkungen (keine Diagnosen)</label><input id="dpKrankNotiz" maxlength="1000"></div>
             </div>
-            <div class="actions"><button type="submit">Krankmeldung anlegen</button><button type="button" id="dpKrankPopupAbbrechen" class="secondary">Ablehnen (keine Krankmeldung)</button></div>
+            <div class="actions"><button type="submit" id="dpKrankPopupSpeichern">Krankmeldung anlegen</button><button type="button" id="dpKrankPopupAbbrechen" class="secondary">Ablehnen (keine Krankmeldung)</button></div>
             <p id="dpKrankPopupMessage" class="small" role="status"></p>
           </form>
         </section>
@@ -649,7 +649,7 @@ async function api(path,options={}){
   const res=await fetch(path,{credentials:'same-origin',headers:{'Content-Type':'application/json',...(options.headers||{})},...options});
   let body=null;
   try{body=await res.json()}catch(e){body=null}
-  if(!res.ok){const detail=(body&&body.detail)?body.detail:('Fehler '+res.status);throw new Error(detail)}
+  if(!res.ok){const detail=(body&&body.detail)?body.detail:('Fehler '+res.status);const err=new Error(detail);err.status=res.status;throw err}
   return body;
 }
 async function apiUpload(path,formData){
@@ -669,6 +669,22 @@ async function apiDownload(path){
   const blob=await res.blob();
   const match=/filename="([^"]+)"/.exec(res.headers.get('Content-Disposition')||'');
   return {blob,filename:match?match[1]:'export.xlsx'};
+}
+/* Ruft eine Krankmeldung-Anlage/-Bearbeitung auf, die serverseitig auf eine
+   überschneidende Krankmeldung derselben Person prüft (siehe
+   routers/reports.py:pruefe_keine_ueberschneidung, HTTP 409). Bei 409 wird
+   nachgefragt (Hinweistext kommt vom Server) und bei Bestätigung einmal mit
+   trotz_ueberschneidung_anlegen=true wiederholt - verhindert, dass dieselbe
+   Krankmeldung versehentlich mehrfach angelegt wird (z. B. über das
+   Krank-Popup im Dienstplan), ohne eine bewusste Mehrfach-Erfassung ganz zu
+   blockieren. */
+async function apiTrotzUeberschneidung(aufrufMitFlag){
+  try{
+    return await aufrufMitFlag(false);
+  }catch(err){
+    if(err.status===409 && window.confirm(err.message))return await aufrufMitFlag(true);
+    throw err;
+  }
 }
 
 function applyRoleVisibility(){
@@ -868,8 +884,8 @@ $('entryForm').onsubmit=async e=>{
   $('saveBtn').disabled=true;
   try{
     let ergebnis;
-    if(editing)ergebnis=await api('/api/reports/'+editing,{method:'PUT',body:JSON.stringify(payload)});
-    else ergebnis=await api('/api/reports',{method:'POST',body:JSON.stringify(payload)});
+    if(editing)ergebnis=await apiTrotzUeberschneidung(flag=>api('/api/reports/'+editing,{method:'PUT',body:JSON.stringify({...payload,trotz_ueberschneidung_anlegen:flag})}));
+    else ergebnis=await apiTrotzUeberschneidung(flag=>api('/api/reports',{method:'POST',body:JSON.stringify({...payload,trotz_ueberschneidung_anlegen:flag})}));
     resetForm();msg('formMessage','Meldung gespeichert.'+dienstplanSyncHinweis(ergebnis.dienstplan_sync_tage));await load();
   }catch(err){msg('formMessage','Speichern fehlgeschlagen: '+err.message,true)}
   finally{$('saveBtn').disabled=false}
@@ -1730,12 +1746,14 @@ $('dpKrankPopupForm').onsubmit=async e=>{
     notes:$('dpKrankNotiz').value.trim(),
     careman_done:false,
   };
+  $('dpKrankPopupSpeichern').disabled=true;
   try{
-    const ergebnis=await api('/api/reports',{method:'POST',body:JSON.stringify(payload)});
+    const ergebnis=await apiTrotzUeberschneidung(flag=>api('/api/reports',{method:'POST',body:JSON.stringify({...payload,trotz_ueberschneidung_anlegen:flag})}));
     const sync=ergebnis.dienstplan_sync_tage||[];
     msg('dpKrankPopupMessage','Krankmeldung angelegt.'+(sync.length?' Dienstplan für '+sync.length+' weitere:n Tag(e) automatisch als krank markiert.':''));
     setTimeout(dpKrankPopupWeiterOderSchliessen,700);
   }catch(err){msg('dpKrankPopupMessage','Anlegen fehlgeschlagen: '+err.message,true)}
+  finally{$('dpKrankPopupSpeichern').disabled=false}
 };
 $('dienstplanAenderungenOeffnen').onclick=async()=>{
   $('dienstplanAenderungenCard').classList.remove('hidden');
