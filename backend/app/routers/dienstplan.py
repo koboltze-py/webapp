@@ -94,16 +94,6 @@ def _employee_zu_dienstplan_name(employee: str) -> str:
     return employee.strip()
 
 
-def _dienstplan_name_zu_employee(mitarbeiter_name: str) -> str:
-    """Kehrt obige Konvertierung um ('Vorname Nachname' -> 'Nachname,
-    Vorname'), für den Abgleich mit Krankmeldungen beim Entfernen des
-    Krank-Status (siehe update_dienstplan_eintrag)."""
-    teile = (mitarbeiter_name or "").strip().split(" ", 1)
-    if len(teile) == 2:
-        return f"{teile[1]}, {teile[0]}"
-    return mitarbeiter_name or ""
-
-
 def _virtuelle_krank_eintraege(
     dienstplan_repo: Any, reports_repo: ReportsRepository, von: Optional[date], bis: Optional[date]
 ) -> List[dict[str, Any]]:
@@ -752,11 +742,20 @@ def update_dienstplan_eintrag(
     # zur Nachvollziehbarkeit in der Mitarbeiter-Historie vermerken.
     if war_krank and data.get("ist_krank") is False:
         if auch_krankmeldung_loeschen:
-            employee_name = _dienstplan_name_zu_employee(ergebnis["mitarbeiter_name"]).strip().casefold()
+            # Abgleich über das Dienstplan-Namensformat (wie bei
+            # _virtuelle_krank_eintraege/_krank_ohne_meldung/
+            # sync_dienstplan_krank_status): verträgt beide
+            # Krankmeldungs-Namensformate ("Nachname, Vorname" UND - z. B.
+            # über das Krank-Popup angelegt - bereits "Vorname Nachname").
+            # Seit repository.py die Krankmeldung beim Speichern IMMER auf
+            # "Nachname, Vorname" normalisiert (siehe
+            # mitarbeiter_matching.zu_krankmeldungs_format), betrifft das
+            # vor allem ältere, davor angelegte Krankmeldungen.
+            dienstplan_name = ergebnis["mitarbeiter_name"].strip().casefold()
             alle_reports = [_row_to_report_dict(r) for r in reports_repo.list_reports()]
             passende = [
                 r for r in alle_reports
-                if r["employee"].strip().casefold() == employee_name
+                if _employee_zu_dienstplan_name(r["employee"]).strip().casefold() == dienstplan_name
                 and r["sick_from"] <= ergebnis["datum"] <= r["sick_to"]
             ]
             for r in passende:

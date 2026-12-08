@@ -26,7 +26,7 @@ from .config import settings
 from .database import SessionLocal
 from .deps import session_tier
 from .mitarbeiter_historie import record_ereignis
-from .mitarbeiter_matching import ordne_mitarbeiter_zu, zu_dienstplan_format
+from .mitarbeiter_matching import ordne_mitarbeiter_zu, zu_dienstplan_format, zu_krankmeldungs_format
 from .models import AuditLog, Mitarbeiter, SickReport
 
 REPORT_FIELDS = (
@@ -164,6 +164,12 @@ class SqliteReportsRepository:
         _validate_dates(data["sick_from"], data["sick_to"])
         if role != "admin":
             data["careman_done"] = False
+        # Unabhängig vom Eingabeweg (normales Formular ODER Krank-Popup im
+        # Dienstplan, siehe mitarbeiter_matching.zu_krankmeldungs_format)
+        # immer im selben Namensformat speichern - sonst findet der
+        # namensbasierte Abgleich beim Entfernen des Krank-Status im
+        # Dienstplan die Krankmeldung u. U. nicht.
+        data["employee"] = zu_krankmeldungs_format(data["employee"])
         data["mitarbeiter_id"] = self.resolve_mitarbeiter_id(data["employee"])
 
         report = SickReport(**data)
@@ -190,6 +196,7 @@ class SqliteReportsRepository:
 
         if role != "admin":
             data["careman_done"] = report.careman_done
+        data["employee"] = zu_krankmeldungs_format(data["employee"])
         data["mitarbeiter_id"] = self.resolve_mitarbeiter_id(data["employee"])
 
         for key, value in data.items():
@@ -343,6 +350,7 @@ class SupabaseReportsRepository:
         _validate_dates(data["sick_from"], data["sick_to"])
         if role != "admin":
             data["careman_done"] = False
+        data["employee"] = zu_krankmeldungs_format(data["employee"])
         data["mitarbeiter_id"] = self.resolve_mitarbeiter_id(data["employee"])
 
         row = self._call(sb.insert_row, sb.REPORTS_TABLE, data)
@@ -368,6 +376,7 @@ class SupabaseReportsRepository:
 
         if role != "admin":
             data["careman_done"] = old_row.get("careman_done", False)
+        data["employee"] = zu_krankmeldungs_format(data["employee"])
         data["mitarbeiter_id"] = self.resolve_mitarbeiter_id(data["employee"])
         data["updated_at"] = datetime.utcnow()
 
